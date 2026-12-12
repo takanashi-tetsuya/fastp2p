@@ -7,6 +7,7 @@
 #include "socks.h"
 #include "stun.h"
 #include "clock_sync.h"
+#include "exit_policy.h"
 #include "tcp_level.h"
 #include "secure.h"
 #include "sdwan.h"
@@ -727,6 +728,7 @@ struct fastp2p_client {
     uint64_t token, node_id, reconnect_at, last_rx, heartbeat_at, heartbeat_sent;
     int64_t clock_delta;
     fp_clock_filter clock_filter;
+    fp_exit_policy exit_policy;
     struct {
         char peer[32];
         uint16_t port;
@@ -16627,6 +16629,21 @@ static void tunnel_message(fastp2p_client *c, int ti, uint16_t sub, const uint8_
                     json_object_put(j);
                     return;
                 }
+                if (!fp_exit_policy_allows(&c->exit_policy, &peer, o->socks_exit)) {
+                    char note[384], text[OP_ADDR_TEXT];
+                    if (op_addr_text(&peer, text, sizeof(text)))
+                        snprintf(text, sizeof(text), "%s", "?");
+                    snprintf(note, sizeof(note),
+                             "refused %s open from %s to %s (%s:%u); not allowed by network.AllowedTargets",
+                             o->socks_exit ? "SOCKS5 exit" : "forward",
+                             t->relay_wait && t->relay_peer[0] ? t->relay_peer : t->peer, host, text,
+                             (unsigned)port);
+                    emit(c, FASTP2P_EVENT_TUNNEL, t->id, 0, note);
+                    overlay_ack(c, oi, 2);
+                    close_overlay(c, oi, !o->socks_exit);
+                    json_object_put(j);
+                    return;
+                }
                 o->source = peer;
                 int family = op_family_index(op_addr_family(&peer));
                 if ((o->fd = socket_bound(o->udp, family == OP_FAM_V6 ? "::" : NULL, 0, 0)) < 0 ||
@@ -25701,6 +25718,9 @@ void fp_client_validation_mode(fastp2p_client *c) { if(c)c->validate_only=1; }
 void fp_client_set_ca_pem(fastp2p_client *c, const char *pem) { c->ca_pem = pem; }
 
 void fp_client_set_auto_port_mapping(fastp2p_client *c, int enabled) { c->auto_port_mapping = enabled; }
+int fp_client_set_allowed_targets(fastp2p_client *c, json_object *list) {
+    return fp_exit_policy_parse(&c->exit_policy, list) ? FASTP2P_EINVAL : 0;
+}
 
 void fp_client_set_tls_alias(fastp2p_client *c, const char *hostname, const char *pem) {
     c->tls_host = hostname;
@@ -25776,7 +25796,10 @@ static int client_config_apply(const char *fields, uint64_t revision, void *user
     json_object *network = NULL;
     int has_network = json_object_object_get_ex(patch, "network", &network);
     json_object *net_udp = NULL, *net_tcp = NULL, *net_probe = NULL, *net_pm = NULL;
-    int has_net_udp = 0, has_net_tcp = 0, has_net_probe = 0, has_net_pm = 0;
+    int has_net_udp = 0, has_net_tcp = 0, has_net_probe = 0, has_net_pm = 0, has_net_allow = 0;
+    json_object *net_allow = NULL;
+    fp_exit_policy next_policy;
+    memset(&next_policy, 0, sizeof(next_policy));
     if (!result && has_network && network && !json_object_is_type(network, json_type_null)) {
         if (!json_object_is_type(network, json_type_object)) {
             result = FASTP2P_EINVAL;
@@ -25826,6 +25849,11 @@ static int client_config_apply(const char *fields, uint64_t revision, void *user
             if (!result && json_object_object_get_ex(network, "AutoPortMapping", &net_pm) && net_pm) {
                 has_net_pm = 1;
                 if (!json_object_is_type(net_pm, json_type_boolean))
+                    result = FASTP2P_EINVAL;
+            }
+            if (!result && json_object_object_get_ex(network, "AllowedTargets", &net_allow)) {
+                has_net_allow = 1;
+                if (fp_exit_policy_parse(&next_policy, net_allow))
                     result = FASTP2P_EINVAL;
             }
         }
@@ -25924,6 +25952,8 @@ static int client_config_apply(const char *fields, uint64_t revision, void *user
             (void)fp_client_tcp_level_config(c, net_probe);
         if (has_net_pm)
             fp_client_set_auto_port_mapping(c, json_object_get_boolean(net_pm) ? 1 : 0);
+        if (has_net_allow)
+            c->exit_policy = next_policy;
     }
     if (result) {
         if (rules)

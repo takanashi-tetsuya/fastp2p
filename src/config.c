@@ -171,6 +171,12 @@ static int create_json(const char *text, const char *token_text, const char *ca,
         json_object_put(root);
         return FASTP2P_EINVAL;
     }
+    json_object *allowed_targets = NULL;
+    if (network && json_object_object_get_ex(network, "AllowedTargets", &allowed_targets) &&
+        allowed_targets && !json_object_is_type(allowed_targets, json_type_array)) {
+        json_object_put(root);
+        return FASTP2P_EINVAL;
+    }
     if (automatic && !json_object_is_type(automatic, json_type_boolean)) {
         json_object_put(root);
         return FASTP2P_EINVAL;
@@ -192,6 +198,8 @@ static int create_json(const char *text, const char *token_text, const char *ca,
     }
     if (!rv && port_mapping)
         fp_client_set_auto_port_mapping(*out, json_object_get_boolean(port_mapping));
+    if (!rv && allowed_targets)
+        rv = fp_client_set_allowed_targets(*out, allowed_targets);
     if (!rv && ca_pem) fp_client_set_ca_pem(*out, ca_pem);
 #ifdef FASTP2P_BUILTIN_TRUST
     if (!rv) {

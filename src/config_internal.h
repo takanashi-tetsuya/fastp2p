@@ -11,6 +11,8 @@ int fp_client_sdwan_config(fastp2p_client *client, json_object *config);
 void fp_client_set_ca_pem(fastp2p_client *client, const char *pem);
 void fp_client_set_tls_alias(fastp2p_client *client, const char *hostname, const char *pem);
 void fp_client_set_auto_port_mapping(fastp2p_client *client, int enabled);
+/* network.AllowedTargets; NULL clears it. Returns FASTP2P_EINVAL when the list is invalid. */
+int fp_client_set_allowed_targets(fastp2p_client *client, json_object *list);
 int fp_client_set_node_hint(fastp2p_client *client, const char *hint);
 int fp_client_sdwan_reconfigure(fastp2p_client *client, json_object *section,
                                char *detail, size_t detail_length);

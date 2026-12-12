@@ -72,7 +72,8 @@ static int rule_field(const char *key) {
 }
 static int hot_network_field(const char *key) {
     return !strcmp(key, "UDPSTUNServers") || !strcmp(key, "TCPSTUNServers") ||
-           !strcmp(key, "TCPNatProbe") || !strcmp(key, "AutoPortMapping");
+           !strcmp(key, "TCPNatProbe") || !strcmp(key, "AutoPortMapping") ||
+           !strcmp(key, "AllowedTargets");
 }
 static int unchanged_outside_hot(json_object *a, json_object *b) {
     json_object_object_foreach(a, key, value) {
@@ -163,6 +164,9 @@ static void apply_runtime_knobs(fastp2p_client *client, json_object *next, json_
     int mapping = json_object_get_boolean(section(network, "AutoPortMapping"));
     if (mapping != json_object_get_boolean(section(running, "AutoPortMapping")))
         fp_client_set_auto_port_mapping(client, mapping);
+    if (!section_equal(network, running, "AllowedTargets") &&
+        fp_client_set_allowed_targets(client, section(network, "AllowedTargets")))
+        fputs("Gateway AllowedTargets list was refused; keeping the old one.\n", stderr);
 }
 static int update_metadata(json_object *root, uint64_t revision, const char *hash, int pending) {
     json_object *meta = metadata(root);
