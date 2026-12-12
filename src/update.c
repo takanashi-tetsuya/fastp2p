@@ -11,8 +11,10 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <winsvc.h>
+#include <process.h>
 #else
 #include <dirent.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -231,6 +233,174 @@ int fp_update_download(const char *url, const char *ca, const char *ca_pem,
         return -1;
     }
     return 0;
+}
+
+struct fp_update_job {
+#ifdef _WIN32
+    HANDLE thread;
+    SRWLOCK lock;
+#else
+    pthread_t thread;
+    pthread_mutex_t lock;
+#endif
+    int done, abandoned, result;
+    char *url, *ca, *ca_pem, *dest, sha[65];
+    uint64_t size;
+    struct curl_slist *resolve;
+    char error[256];
+};
+static void job_lock(fp_update_job *j) {
+#ifdef _WIN32
+    AcquireSRWLockExclusive(&j->lock);
+#else
+    pthread_mutex_lock(&j->lock);
+#endif
+}
+static void job_unlock(fp_update_job *j) {
+#ifdef _WIN32
+    ReleaseSRWLockExclusive(&j->lock);
+#else
+    pthread_mutex_unlock(&j->lock);
+#endif
+}
+static char *job_strdup(const char *text) {
+    if (!text)
+        return NULL;
+    size_t length = strlen(text) + 1;
+    char *copy = malloc(length);
+    if (copy)
+        memcpy(copy, text, length);
+    return copy;
+}
+static void job_free(fp_update_job *j) {
+    if (!j)
+        return;
+#ifndef _WIN32
+    pthread_mutex_destroy(&j->lock);
+#endif
+    free(j->url);
+    free(j->ca);
+    if (j->ca_pem) {
+        memset(j->ca_pem, 0, strlen(j->ca_pem));
+        free(j->ca_pem);
+    }
+    free(j->dest);
+    curl_slist_free_all(j->resolve);
+    free(j);
+}
+#ifdef _WIN32
+static unsigned __stdcall job_worker(void *arg) {
+#else
+static void *job_worker(void *arg) {
+#endif
+    fp_update_job *j = arg;
+    char error[256] = {0};
+    int result = fp_update_download(j->url, j->ca, j->ca_pem, j->resolve, j->dest, j->sha, j->size,
+                                    error, sizeof(error));
+    job_lock(j);
+    j->result = result;
+    memcpy(j->error, error, sizeof(error));
+    j->done = 1;
+    int abandoned = j->abandoned;
+    job_unlock(j);
+    if (abandoned) {
+        fp_update_discard(j->dest);
+        job_free(j);
+    }
+#ifdef _WIN32
+    return 0;
+#else
+    return NULL;
+#endif
+}
+fp_update_job *fp_update_download_start(const char *url, const char *ca, const char *ca_pem,
+                                        const struct curl_slist *resolve, const char *dest,
+                                        const char *expect_sha, uint64_t expect_size) {
+    if (!url || !dest || !expect_sha || strlen(expect_sha) != 64)
+        return NULL;
+    fp_update_job *j = calloc(1, sizeof(*j));
+    if (!j)
+        return NULL;
+    j->url = job_strdup(url);
+    j->ca = job_strdup(ca);
+    j->ca_pem = job_strdup(ca_pem);
+    j->dest = job_strdup(dest);
+    memcpy(j->sha, expect_sha, 65);
+    j->size = expect_size;
+    int failed = !j->url || !j->dest || (ca && !j->ca) || (ca_pem && !j->ca_pem);
+    for (const struct curl_slist *item = resolve; item && !failed; item = item->next) {
+        struct curl_slist *next = curl_slist_append(j->resolve, item->data);
+        if (!next)
+            failed = 1;
+        else
+            j->resolve = next;
+    }
+#ifdef _WIN32
+    InitializeSRWLock(&j->lock);
+    if (!failed) {
+        j->thread = (HANDLE)_beginthreadex(NULL, 0, job_worker, j, 0, NULL);
+        failed = !j->thread;
+    }
+#else
+    if (failed || pthread_mutex_init(&j->lock, NULL)) {
+        free(j->url);
+        free(j->ca);
+        free(j->ca_pem);
+        free(j->dest);
+        curl_slist_free_all(j->resolve);
+        free(j);
+        return NULL;
+    }
+    failed = pthread_create(&j->thread, NULL, job_worker, j) != 0;
+#endif
+    if (failed) {
+        job_free(j);
+        return NULL;
+    }
+    return j;
+}
+int fp_update_download_poll(fp_update_job *j, int *result, char *error, size_t error_length) {
+    if (!j)
+        return 0;
+    job_lock(j);
+    int done = j->done;
+    job_unlock(j);
+    if (!done)
+        return 0;
+#ifdef _WIN32
+    WaitForSingleObject(j->thread, INFINITE);
+    CloseHandle(j->thread);
+#else
+    pthread_join(j->thread, NULL);
+#endif
+    if (result)
+        *result = j->result;
+    if (error && error_length)
+        snprintf(error, error_length, "%s", j->error);
+    job_free(j);
+    return 1;
+}
+void fp_update_download_abandon(fp_update_job *j) {
+    if (!j)
+        return;
+    job_lock(j);
+    int done = j->done;
+    if (!done)
+        j->abandoned = 1;
+    job_unlock(j);
+    if (done) {
+        int result = -1;
+        char path[4200];
+        snprintf(path, sizeof(path), "%s", j->dest ? j->dest : "");
+        if (fp_update_download_poll(j, &result, NULL, 0))
+            fp_update_discard(path);
+        return;
+    }
+#ifdef _WIN32
+    CloseHandle(j->thread);
+#else
+    pthread_detach(j->thread);
+#endif
 }
 
 static int is_fastp2p_version(const char *output) {
