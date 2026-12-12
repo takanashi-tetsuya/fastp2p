@@ -14,7 +14,14 @@ android {
         minSdk 26
         targetSdk 36
         versionName '2.0.204'
-        versionCode versionName.tokenize('.').collect { it as int }.inject(0) { acc, n -> acc * 100 + n }
+        // major * 1,000,000 + minor * 1,000 + patch: 2.0.204 -> 2000204, 2.1.0 -> 2001000.
+        // The old acc * 100 + n made 2.1.0 (20100) lower than 2.0.204 (20204).
+        versionCode({
+            def parts = versionName.tokenize('.').collect { it as int }
+            if (parts.size() != 3 || parts[1] > 999 || parts[2] > 999 || parts[0] > 2000)
+                throw new GradleException("versionName ${versionName} must be major.minor.patch with minor and patch below 1000")
+            parts[0] * 1000000 + parts[1] * 1000 + parts[2]
+        }())
         testInstrumentationRunner 'top.fastp2p.cclient.LiveInstrumentation'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
         externalNativeBuild {

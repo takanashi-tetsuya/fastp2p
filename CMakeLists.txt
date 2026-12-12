@@ -77,7 +77,8 @@ if(FASTP2P_BUILD_BENCHMARKS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/bench_
   target_compile_options(bench-buffers PRIVATE -UNDEBUG)
 endif()
 set(FASTP2P_CORE_SOURCES src/client.c src/tcp_nat.c src/stun.c src/tcp_level.c src/wire.c
-  src/config.c src/socks.c src/secure.c src/update.c src/sdwan.c src/firewall.c)
+  src/config.c src/socks.c src/secure.c src/update.c src/sdwan.c src/firewall.c
+  src/clock_sync.c src/exit_policy.c)
 if(WIN32)
   include(cmake/Wintun.cmake)
   list(APPEND FASTP2P_CORE_SOURCES src/sdwan_windows.c)

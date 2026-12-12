@@ -100,13 +100,22 @@ public final class InstallActivity extends Activity {
                 trusted = "com.android.shell".equals(caller) || getPackageName().equals(caller);
             }
         }
-        if (alreadyEnrolled && token != null && !(wantMigrate && trusted)) {
-            final String replaceToken = token;
+        // A token from a link or another app always needs the user's confirmation, also on a
+        // device that is not enrolled yet: otherwise any web page could enroll the device into
+        // someone else's network with a fastp2p://install link.
+        if (token != null && !(wantMigrate && trusted)) {
+            final String newToken = token;
+            final boolean replace = alreadyEnrolled;
+            String tail = token.substring(token.length() - 4);
             AlertDialog dialog = new AlertDialog.Builder(this)
-                    .setTitle("替换接入凭据")
-                    .setMessage("检测到设备已绑定其他安装 Token，是否替换为新的安装 Token？")
+                    .setTitle(replace ? "替换接入凭据" : "接入网络")
+                    .setMessage(replace
+                            ? "检测到设备已绑定其他安装 Token，是否替换为新的安装 Token（尾号 " + tail + "）？"
+                            : "是否使用安装 Token（尾号 " + tail + "）把本设备接入该网络？"
+                              + "接入后，同一网络中的其他设备可以通过本设备转发连接。"
+                              + "如果这个链接不是你自己从网关控制台打开的，请取消。")
                     .setNegativeButton("取消", (d, button) -> finish())
-                    .setPositiveButton("替换", (d, button) -> launchService(replaceToken, true))
+                    .setPositiveButton(replace ? "替换" : "接入", (d, button) -> launchService(newToken, replace))
                     .create();
             dialog.setOnCancelListener(d -> finish());
             dialog.show();
